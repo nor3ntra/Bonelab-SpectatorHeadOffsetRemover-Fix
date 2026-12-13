@@ -326,8 +326,8 @@ namespace OffsetRemover
             var srcTransforms = CollectSkinnedBones(srcRoot);
             var clnTransforms = CollectSkinnedBones(clnRoot);
 
-            var srcPathMap = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
-            var clnPathMap = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
+            var srcPathMap = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.Ordinal);
+            var clnPathMap = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.Ordinal);
 
             for (int i = 0; i < srcTransforms.Length; ++i)
             {
@@ -372,68 +372,63 @@ namespace OffsetRemover
             bonePairCount = 0;
             rendererPairCount = 0;
 
-            var matchedCloneTransforms = new System.Collections.Generic.HashSet<Transform>();
             foreach (var kv in srcPathMap)
             {
-                if (clnPathMap.TryGetValue(kv.Key, out var clnT))
+                if (!clnPathMap.TryGetValue(kv.Key, out var clnT)) continue;
+
+                bool inHeadSubtree = IsInHeadSubtreeCached(clnT);
+                var bp = new BonePair
                 {
-                    var bp = new BonePair { src = kv.Value, dst = clnT, isHeadSubtree = IsInHeadSubtreeCached(clnT) };
-                    if (bp.isHeadSubtree && headSubtreeLocalPositions.TryGetValue(clnT.name, out var restLocal)) bp.headRestLocal = restLocal;
-                    bonePairsArr[bonePairCount++] = bp;
-                    matchedCloneTransforms.Add(clnT);
-                }
+                    src = kv.Value,
+                    dst = clnT,
+                    isHeadSubtree = inHeadSubtree,
+                    headRestLocal = inHeadSubtree ? clnT.localPosition : Vector3.zero
+                };
+                bonePairsArr[bonePairCount++] = bp;
             }
 
-            var srcNameMap = BuildNameMap(srcTransforms);
-            var clnNameMap = BuildNameMap(clnTransforms);
-            foreach (var kv in srcNameMap)
-            {
-                var srcList = kv.Value;
-                if (!clnNameMap.TryGetValue(kv.Key, out var clnList) || clnList.Count == 0) continue;
-                for (int i = 0; i < srcList.Count; ++i)
-                {
-                    var s = srcList[i];
-                    bool alreadyPaired = false;
-                    for (int j = 0; j < bonePairCount; ++j) if (bonePairsArr[j].src == s) { alreadyPaired = true; break; }
-                    if (alreadyPaired) continue;
-
-                    Transform chosen = null;
-                    for (int k = 0; k < clnList.Count; ++k) if (!matchedCloneTransforms.Contains(clnList[k])) { chosen = clnList[k]; break; }
-                    if (chosen == null) chosen = clnList[0];
-                    if (chosen == null) continue;
-
-                    var bp = new BonePair { src = s, dst = chosen, isHeadSubtree = IsInHeadSubtreeCached(chosen) };
-                    if (bp.isHeadSubtree && headSubtreeLocalPositions.TryGetValue(chosen.name, out var restLocal)) bp.headRestLocal = restLocal;
-                    bonePairsArr[bonePairCount++] = bp;
-                    matchedCloneTransforms.Add(chosen);
-                }
-            }
+            // The cloned hierarchy is structurally identical. Exact paths avoid pairing
+            // duplicate bone names from unrelated accessory or clothing branches.
+            BuildGameObjectPairs(srcRoot, clnRoot);
 
             var srcRenders = srcRoot.GetComponentsInChildren<Renderer>(true);
             var clnRenders = clnRoot.GetComponentsInChildren<Renderer>(true);
-            var clnByName = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<Renderer>>(StringComparer.OrdinalIgnoreCase);
+            var clnByPath = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<Renderer>>(StringComparer.Ordinal);
             for (int i = 0; i < clnRenders.Length; ++i)
             {
                 var r = clnRenders[i];
                 if (r == null) continue;
-                if (!clnByName.TryGetValue(r.name, out var lst)) { lst = new System.Collections.Generic.List<Renderer>(2); clnByName[r.name] = lst; }
-                lst.Add(r);
+                string key = GetRendererPairKey(r, clnRoot.transform);
+                if (!clnByPath.TryGetValue(key, out var list))
+                {
+                    list = new System.Collections.Generic.List<Renderer>(2);
+                    clnByPath[key] = list;
+                }
+                list.Add(r);
             }
 
             var matchedClnR = new System.Collections.Generic.HashSet<Renderer>();
             for (int i = 0; i < srcRenders.Length; ++i)
             {
                 var s = srcRenders[i];
-                if (s == null || string.IsNullOrEmpty(s.name)) continue;
-                if (!clnByName.TryGetValue(s.name, out var candidates) || candidates.Count == 0) continue;
+                if (s == null) continue;
+                string key = GetRendererPairKey(s, srcRoot.transform);
+                if (!clnByPath.TryGetValue(key, out var candidates) || candidates.Count == 0) continue;
 
                 Renderer chosen = null;
-                for (int k = 0; k < candidates.Count; ++k) if (!matchedClnR.Contains(candidates[k])) { chosen = candidates[k]; break; }
+                for (int k = 0; k < candidates.Count; ++k)
+                    if (!matchedClnR.Contains(candidates[k])) { chosen = candidates[k]; break; }
                 if (chosen == null) chosen = candidates[0];
                 if (chosen == null) continue;
 
                 try { chosen.sharedMaterials = s.sharedMaterials; } catch { }
-                var rp = new RendererPair { src = s, dst = chosen, forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null && s.sharedMaterial.shader.name == "SLZ/Icon Billboard") };
+                var rp = new RendererPair
+                {
+                    src = s,
+                    dst = chosen,
+                    forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null &&
+                                    s.sharedMaterial.shader.name == "SLZ/Icon Billboard")
+                };
                 rendererPairsArr[rendererPairCount++] = rp;
                 matchedClnR.Add(chosen);
             }
@@ -473,19 +468,6 @@ namespace OffsetRemover
                 cur = cur.parent;
             }
             return false;
-        }
-
-        private static System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<Transform>> BuildNameMap(Transform[] arr)
-        {
-            var map = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<Transform>>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < arr.Length; ++i)
-            {
-                var t = arr[i];
-                if (t == null || string.IsNullOrEmpty(t.name)) continue;
-                if (!map.TryGetValue(t.name, out var lst)) { lst = new System.Collections.Generic.List<Transform>(2); map[t.name] = lst; }
-                lst.Add(t);
-            }
-            return map;
         }
 
         private static void EnsureBonePairCapacity(int needed)
