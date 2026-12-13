@@ -76,7 +76,7 @@ namespace OffsetRemover
         public override void OnInitializeMelon()
         {
             MelonLogger.Msg("[OffsetRemover] Community Patch loaded.");
-            harmony = new Harmony("nor3ntra.SpectatorHeadOffsetRemover");
+            harmony = new HarmonyLib.Harmony("nor3ntra.SpectatorHeadOffsetRemover");
             harmony.PatchAll(typeof(Core).Assembly);
             RenderPipelineManager.beginCameraRendering += (Action<ScriptableRenderContext, Camera>)OnBeginCameraRendering;
             Hooking.OnSwitchAvatarPostfix += avatar =>
