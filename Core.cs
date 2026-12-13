@@ -849,6 +849,7 @@ namespace OffsetRemover
             cloneBuiltForAvatarId = 0;
             cloneLayoutSignature = 0;
             pendingAvatarLayoutSignature = 0;
+            lastBindingMismatchRebuildSignature = 0;
             layoutChangeStableSince = -999f;
             rendererBindingMismatchDetected = false;
             lastRendererPropertySyncTime = -999f;
