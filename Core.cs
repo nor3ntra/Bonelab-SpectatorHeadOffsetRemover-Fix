@@ -58,6 +58,9 @@ namespace OffsetRemover
         private static volatile bool buildInProgress = false;
         private static float lastBuildAttemptTime = -999f;
         private const float RetryCooldownSeconds = 3f;
+        // Hierarchy scans are deliberately throttled: no per-frame GetComponentsInChildren calls.
+        private const float AvatarStructureCheckInterval = 1f;
+        private static float lastAvatarStructureCheckTime = -999f;
         private const float MinAcceptableRendererFraction = 0.5f;
 
         private static float lastErrorLogTime = -999f;
@@ -142,11 +145,37 @@ namespace OffsetRemover
                 if (!IsEnabled) continue;
                 var mgr = Player.RigManager;
                 if (mgr == null || !mgr.avatar) continue;
+
+                // Clothing systems can add/remove renderers without switching the avatar.
+                // Check the hierarchy at a low frequency and rebuild only after a real change.
+                if (headlessAvatarClone != null && Time.time - lastAvatarStructureCheckTime >= AvatarStructureCheckInterval)
+                {
+                    lastAvatarStructureCheckTime = Time.time;
+                    if (AvatarRendererSetChanged(mgr.avatar.gameObject))
+                    {
+                        MelonLogger.Msg("[OffsetRemover] Avatar clothing/renderers changed; refreshing spectator clone.");
+                        if (!buildInProgress) MelonCoroutines.Start(RebuildClone(mgr));
+                        continue;
+                    }
+                }
+
                 int currentId = mgr.avatar.GetInstanceID();
                 bool cloneIsValid = headlessAvatarClone != null && cloneBuiltForAvatarId == currentId;
                 if (!cloneIsValid && !buildInProgress && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)
                     MelonCoroutines.Start(RebuildClone(mgr));
             }
+        }
+
+        private static bool AvatarRendererSetChanged(GameObject avatarRoot)
+        {
+            if (avatarRoot == null) return false;
+            var current = avatarRoot.GetComponentsInChildren<Renderer>(true);
+            if (current.Length != selfRenderers.Count) return true;
+            for (int i = 0; i < current.Length; ++i)
+            {
+                if (current[i] == null || current[i] != selfRenderers[i]) return true;
+            }
+            return false;
         }
 
         private static int lastSyncedFrame = -1;
@@ -400,31 +429,27 @@ namespace OffsetRemover
 
             var srcRenders = srcRoot.GetComponentsInChildren<Renderer>(true);
             var clnRenders = clnRoot.GetComponentsInChildren<Renderer>(true);
-            var clnByName = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<Renderer>>(StringComparer.OrdinalIgnoreCase);
+            // Match by full hierarchy path rather than renderer name. Avatar clothing often
+            // contains repeated names (for example multiple "Body" renderers).
+            var clnByPath = new System.Collections.Generic.Dictionary<string, Renderer>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < clnRenders.Length; ++i)
             {
                 var r = clnRenders[i];
                 if (r == null) continue;
-                if (!clnByName.TryGetValue(r.name, out var lst)) { lst = new System.Collections.Generic.List<Renderer>(2); clnByName[r.name] = lst; }
-                lst.Add(r);
+                string path = GetRelativePathFast(r.transform, clnRoot.transform);
+                if (!clnByPath.ContainsKey(path)) clnByPath[path] = r;
             }
 
-            var matchedClnR = new System.Collections.Generic.HashSet<Renderer>();
             for (int i = 0; i < srcRenders.Length; ++i)
             {
                 var s = srcRenders[i];
-                if (s == null || string.IsNullOrEmpty(s.name)) continue;
-                if (!clnByName.TryGetValue(s.name, out var candidates) || candidates.Count == 0) continue;
-
-                Renderer chosen = null;
-                for (int k = 0; k < candidates.Count; ++k) if (!matchedClnR.Contains(candidates[k])) { chosen = candidates[k]; break; }
-                if (chosen == null) chosen = candidates[0];
-                if (chosen == null) continue;
+                if (s == null) continue;
+                string path = GetRelativePathFast(s.transform, srcRoot.transform);
+                if (!clnByPath.TryGetValue(path, out var chosen) || chosen == null) continue;
 
                 try { chosen.sharedMaterials = s.sharedMaterials; } catch { }
                 var rp = new RendererPair { src = s, dst = chosen, forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null && s.sharedMaterial.shader.name == "SLZ/Icon Billboard") };
                 rendererPairsArr[rendererPairCount++] = rp;
-                matchedClnR.Add(chosen);
             }
         }
 
