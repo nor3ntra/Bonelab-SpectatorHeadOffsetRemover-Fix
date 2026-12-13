@@ -16,6 +16,7 @@ namespace OffsetRemover
 {
     sealed class BonePair { public Transform src; public Transform dst; public bool isHeadSubtree; public Vector3 headRestLocal; }
     sealed class RendererPair { public Renderer src; public Renderer dst; public bool forceDisable; }
+    sealed class GameObjectPair { public GameObject src; public GameObject dst; }
 
     public class Core : MelonMod
     {
@@ -29,6 +30,9 @@ namespace OffsetRemover
         private static int bonePairCount = 0;
         private static RendererPair[] rendererPairsArr = new RendererPair[0];
         private static int rendererPairCount = 0;
+        private static GameObjectPair[] gameObjectPairsArr = new GameObjectPair[0];
+        private static int gameObjectPairCount = 0;
+        private static int cloneLayoutSignature = 0;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -49,7 +53,6 @@ namespace OffsetRemover
         private static Vector3 headLocalRestPosition;
         private static Quaternion headLocalRestRotation;
         private static bool hasHeadCorrection;
-        private static System.Collections.Generic.Dictionary<string, Vector3> headSubtreeLocalPositions = new System.Collections.Generic.Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase);
 
         private static System.Collections.Generic.List<Renderer> selfRenderers = new System.Collections.Generic.List<Renderer>(64);
         private static System.Collections.Generic.List<Renderer> cloneAvatarRenderers = new System.Collections.Generic.List<Renderer>(64);
@@ -138,13 +141,18 @@ namespace OffsetRemover
         {
             while (true)
             {
-                yield return new WaitForSeconds(2f);
+                yield return new WaitForSeconds(0.5f);
                 if (!IsEnabled) continue;
                 var mgr = Player.RigManager;
                 if (mgr == null || !mgr.avatar) continue;
                 int currentId = mgr.avatar.GetInstanceID();
-                bool cloneIsValid = headlessAvatarClone != null && cloneBuiltForAvatarId == currentId;
-                if (!cloneIsValid && !buildInProgress && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)
+                int currentSignature;
+                try { currentSignature = ComputeAvatarLayoutSignature(mgr.avatar.gameObject); }
+                catch { currentSignature = cloneLayoutSignature; }
+                bool cloneExists = headlessAvatarClone != null;
+                bool topologyChanged = cloneExists && cloneBuiltForAvatarId == currentId && cloneLayoutSignature != currentSignature;
+                bool missingOrWrongAvatar = !cloneExists || cloneBuiltForAvatarId != currentId;
+                if (!buildInProgress && (topologyChanged || (missingOrWrongAvatar && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)))
                     MelonCoroutines.Start(RebuildClone(mgr));
             }
         }
@@ -159,6 +167,17 @@ namespace OffsetRemover
 
             try
             {
+                var goArr = gameObjectPairsArr;
+                for (int i = 0; i < gameObjectPairCount; ++i)
+                {
+                    var pair = goArr[i];
+                    var sourceObject = pair.src;
+                    var cloneObject = pair.dst;
+                    if (sourceObject == null || cloneObject == null) continue;
+                    bool shouldBeActive = sourceObject.activeSelf;
+                    if (cloneObject.activeSelf != shouldBeActive) cloneObject.SetActive(shouldBeActive);
+                }
+
                 var bpArr = bonePairsArr;
                 for (int i = 0; i < bonePairCount; ++i)
                 {
@@ -303,7 +322,6 @@ namespace OffsetRemover
         {
             headBoneOnClone = null; headBoneOnSource = null; hasHeadCorrection = false;
             headLocalRestPosition = Vector3.zero; headLocalRestRotation = Quaternion.identity;
-            headSubtreeLocalPositions.Clear();
 
             var srcTransforms = CollectSkinnedBones(srcRoot);
             var clnTransforms = CollectSkinnedBones(clnRoot);
@@ -346,13 +364,6 @@ namespace OffsetRemover
                 headLocalRestPosition = clnHead.localPosition;
                 headLocalRestRotation = clnHead.localRotation;
                 hasHeadCorrection = true;
-                var children = clnHead.GetComponentsInChildren<Transform>(true);
-                for (int i = 0; i < children.Length; ++i)
-                {
-                    var t = children[i];
-                    if (t == null) continue;
-                    if (!headSubtreeLocalPositions.ContainsKey(t.name)) headSubtreeLocalPositions[t.name] = t.localPosition;
-                }
             }
 
             EnsureBonePairCapacity(srcTransforms.Length);
