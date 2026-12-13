@@ -711,7 +711,6 @@ namespace OffsetRemover
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
             lastDynamicStateSyncTime = -999f;
-            lastBlendShapeSyncTime = -999f;
             lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
