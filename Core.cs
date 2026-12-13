@@ -101,6 +101,7 @@ namespace OffsetRemover
             RenderPipelineManager.beginCameraRendering += (Action<ScriptableRenderContext, Camera>)OnBeginCameraRendering;
             Hooking.OnSwitchAvatarPostfix += avatar =>
             {
+                lastBindingMismatchRebuildSignature = 0;
                 if (IsEnabled) MelonCoroutines.Start(RebuildClone(Player.RigManager));
             };
 
@@ -849,7 +850,6 @@ namespace OffsetRemover
             cloneBuiltForAvatarId = 0;
             cloneLayoutSignature = 0;
             pendingAvatarLayoutSignature = 0;
-            lastBindingMismatchRebuildSignature = 0;
             layoutChangeStableSince = -999f;
             rendererBindingMismatchDetected = false;
             lastRendererPropertySyncTime = -999f;
