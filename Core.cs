@@ -579,7 +579,44 @@ namespace OffsetRemover
             var srcTransforms = srcRoot.GetComponentsInChildren<Transform>(true);
             var clnTransforms = clnRoot.GetComponentsInChildren<Transform>(true);
             var cloneByPath = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.Ordinal);
-            sourceToCloneTransforms.Clear();
+
+            // Outfit selectors can disable a parent object that also contains shared rig
+            // bones. Do not mirror SetActive(false) onto the clone for skeleton nodes or
+            // their ancestors: that can deactivate the head/spine and break the whole clone.
+            var protectedSkeletonObjects = new System.Collections.Generic.HashSet<Transform>();
+            var skinnedRenderers = srcRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            for (int i = 0; i < skinnedRenderers.Length; ++i)
+            {
+                var renderer = skinnedRenderers[i];
+                if (renderer == null) continue;
+                var bones = renderer.bones;
+                if (bones == null) continue;
+
+                for (int j = 0; j < bones.Length; ++j)
+                {
+                    var bone = bones[j];
+                    while (bone != null && bone != srcRoot.transform)
+                    {
+                        protectedSkeletonObjects.Add(bone);
+                        bone = bone.parent;
+                    }
+                }
+            }
+
+            var avatarComponent = srcRoot.GetComponentInChildren<Avatar>(true);
+            var sourceAnimator = avatarComponent != null ? avatarComponent.animator : null;
+            if (sourceAnimator != null && sourceAnimator.isHuman)
+            {
+                for (int i = 0; i < (int)HumanBodyBones.LastBone; ++i)
+                {
+                    var bone = sourceAnimator.GetBoneTransform((HumanBodyBones)i);
+                    while (bone != null && bone != srcRoot.transform)
+                    {
+                        protectedSkeletonObjects.Add(bone);
+                        bone = bone.parent;
+                    }
+                }
+            }
 
             for (int i = 0; i < clnTransforms.Length; ++i)
             {
@@ -591,6 +628,7 @@ namespace OffsetRemover
 
             EnsureGameObjectPairCapacity(srcTransforms.Length);
             gameObjectPairCount = 0;
+            int protectedCount = 0;
             for (int i = 0; i < srcTransforms.Length; ++i)
             {
                 var sourceTransform = srcTransforms[i];
@@ -598,12 +636,24 @@ namespace OffsetRemover
                 string path = GetRelativePathFast(sourceTransform, srcRoot.transform);
                 if (!cloneByPath.TryGetValue(path, out var cloneTransform) || cloneTransform == null) continue;
 
+                if (protectedSkeletonObjects.Contains(sourceTransform))
+                {
+                    protectedCount++;
+                    // Instantiate preserves inactive states. Reactivate the clone's rig so
+                    // renderers can be selectively hidden via Renderer.enabled instead.
+                    if (!cloneTransform.gameObject.activeSelf)
+                        cloneTransform.gameObject.SetActive(true);
+                    continue;
+                }
+
                 gameObjectPairsArr[gameObjectPairCount++] = new GameObjectPair
                 {
                     src = sourceTransform.gameObject,
                     dst = cloneTransform.gameObject
                 };
             }
+
+            MelonLogger.Msg($"[OffsetRemover] Preserved {protectedCount} skeleton objects; syncing {gameObjectPairCount} outfit objects.");
         }
 
         private static string GetRendererPairKey(Renderer renderer, Transform root)
