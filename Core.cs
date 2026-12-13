@@ -42,7 +42,7 @@ namespace OffsetRemover
         private static float layoutChangeStableSince = -999f;
         private const float LayoutChangeDebounceSeconds = 0.60f;
         private static float lastDynamicStateSyncTime = -999f;
-        private const float DynamicStateSyncIntervalSeconds = 0.10f;
+        private const float DynamicStateSyncIntervalSeconds = 0.35f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -153,9 +153,10 @@ namespace OffsetRemover
         {
             while (true)
             {
-                // A full hierarchy/mesh fingerprint allocates arrays; it only needs
-                // to run occasionally because the clone already mirrors simple toggles.
-                yield return new WaitForSeconds(1.25f);
+                // Keep the structural scan infrequent: some avatars expose very large modular
+                // hierarchies, and this scan allocates arrays and reads renderer metadata.
+                // Simple outfit active-state changes are handled by the lightweight sync.
+                yield return new WaitForSeconds(3.0f);
                 if (!IsEnabled) continue;
                 var mgr = Player.RigManager;
                 if (mgr == null || !mgr.avatar) continue;
