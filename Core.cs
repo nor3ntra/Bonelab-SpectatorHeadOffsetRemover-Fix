@@ -64,7 +64,7 @@ namespace OffsetRemover
         private static float lastAvatarStructureCheckTime = -999f;
         private const float RendererAppearanceSyncInterval = 0.5f;
         private static float lastRendererAppearanceSyncTime = -999f;
-        private static Harmony harmony;
+        private static HarmonyLib.Harmony harmony;
         private const float MinAcceptableRendererFraction = 0.5f;
 
         private static float lastErrorLogTime = -999f;
