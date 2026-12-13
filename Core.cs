@@ -57,6 +57,8 @@ namespace OffsetRemover
         private const float LayoutChangeDebounceSeconds = 0.75f;
         private static float lastRendererPropertySyncTime = -999f;
         private const float RendererPropertySyncIntervalSeconds = 0.20f;
+        private static float lastGameObjectStateSyncTime = -999f;
+        private const float GameObjectStateSyncIntervalSeconds = 0.10f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -218,15 +220,19 @@ namespace OffsetRemover
 
             try
             {
-                var goArr = gameObjectPairsArr;
-                for (int i = 0; i < gameObjectPairCount; ++i)
+                if (Time.time - lastGameObjectStateSyncTime >= GameObjectStateSyncIntervalSeconds)
                 {
-                    var pair = goArr[i];
-                    var sourceObject = pair.src;
-                    var cloneObject = pair.dst;
-                    if (sourceObject == null || cloneObject == null) continue;
-                    bool shouldBeActive = sourceObject.activeSelf;
-                    if (cloneObject.activeSelf != shouldBeActive) cloneObject.SetActive(shouldBeActive);
+                    lastGameObjectStateSyncTime = Time.time;
+                    var goArr = gameObjectPairsArr;
+                    for (int i = 0; i < gameObjectPairCount; ++i)
+                    {
+                        var pair = goArr[i];
+                        var sourceObject = pair.src;
+                        var cloneObject = pair.dst;
+                        if (sourceObject == null || cloneObject == null) continue;
+                        bool shouldBeActive = sourceObject.activeSelf;
+                        if (cloneObject.activeSelf != shouldBeActive) cloneObject.SetActive(shouldBeActive);
+                    }
                 }
 
                 var bpArr = bonePairsArr;
@@ -394,6 +400,7 @@ namespace OffsetRemover
             layoutChangeStableSince = -999f;
             rendererBindingMismatchDetected = false;
             lastRendererPropertySyncTime = -999f;
+            lastGameObjectStateSyncTime = -999f;
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
@@ -853,6 +860,7 @@ namespace OffsetRemover
             layoutChangeStableSince = -999f;
             rendererBindingMismatchDetected = false;
             lastRendererPropertySyncTime = -999f;
+            lastGameObjectStateSyncTime = -999f;
             lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
