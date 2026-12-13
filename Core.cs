@@ -33,6 +33,9 @@ namespace OffsetRemover
         private static GameObjectPair[] gameObjectPairsArr = new GameObjectPair[0];
         private static int gameObjectPairCount = 0;
         private static int cloneLayoutSignature = 0;
+        private static int pendingAvatarLayoutSignature = 0;
+        private static float layoutChangeStableSince = -999f;
+        private const float LayoutChangeDebounceSeconds = 0.75f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -151,8 +154,27 @@ namespace OffsetRemover
                 catch { currentSignature = cloneLayoutSignature; }
                 bool cloneExists = headlessAvatarClone != null;
                 bool topologyChanged = cloneExists && cloneBuiltForAvatarId == currentId && cloneLayoutSignature != currentSignature;
+                bool rebuildForTopology = false;
+
+                if (topologyChanged)
+                {
+                    if (pendingAvatarLayoutSignature != currentSignature)
+                    {
+                        pendingAvatarLayoutSignature = currentSignature;
+                        layoutChangeStableSince = Time.time;
+                    }
+                    rebuildForTopology = Time.time - layoutChangeStableSince >= LayoutChangeDebounceSeconds;
+                }
+                else
+                {
+                    pendingAvatarLayoutSignature = 0;
+                    layoutChangeStableSince = -999f;
+                }
+
                 bool missingOrWrongAvatar = !cloneExists || cloneBuiltForAvatarId != currentId;
-                if (!buildInProgress && (topologyChanged || (missingOrWrongAvatar && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)))
+                if (!buildInProgress &&
+                    (rebuildForTopology ||
+                     (missingOrWrongAvatar && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)))
                     MelonCoroutines.Start(RebuildClone(mgr));
             }
         }
@@ -313,6 +335,8 @@ namespace OffsetRemover
             headlessAvatarCloneAnimator = cloneAnim;
             cloneBuiltForAvatarId = manager.avatar.GetInstanceID();
             cloneLayoutSignature = ComputeAvatarLayoutSignature(manager.avatar.gameObject);
+            pendingAvatarLayoutSignature = 0;
+            layoutChangeStableSince = -999f;
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
@@ -549,6 +573,8 @@ namespace OffsetRemover
                     hash = hash * 31 + t.GetInstanceID();
                     hash = hash * 31 + (t.parent != null ? t.parent.GetInstanceID() : 0);
                     hash = hash * 31 + t.GetSiblingIndex();
+                    hash = hash * 31 + (t.name != null ? t.name.GetHashCode() : 0);
+                    hash = hash * 31 + (t.gameObject.activeSelf ? 1 : 0);
                 }
 
                 var renderers = root.GetComponentsInChildren<Renderer>(true);
@@ -558,6 +584,7 @@ namespace OffsetRemover
                     var r = renderers[i];
                     if (r == null) continue;
                     hash = hash * 31 + r.GetInstanceID();
+                    hash = hash * 31 + (r.enabled ? 1 : 0);
                     string typeName = r.GetType().FullName;
                     hash = hash * 31 + (typeName != null ? typeName.GetHashCode() : 0);
 
@@ -606,6 +633,8 @@ namespace OffsetRemover
             gameObjectPairCount = 0;
             cloneBuiltForAvatarId = 0;
             cloneLayoutSignature = 0;
+            pendingAvatarLayoutSignature = 0;
+            layoutChangeStableSince = -999f;
             lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
