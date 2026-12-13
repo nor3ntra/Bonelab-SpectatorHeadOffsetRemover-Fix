@@ -587,6 +587,7 @@ namespace OffsetRemover
                 // their source world pose is copied by the avatar-head prefix each frame.
                 bool syncTransform = !isBoneTransform && chosen.transform != clnRoot.transform;
                 if (syncTransform) chosen.transform.SetParent(clnRoot.transform, true);
+                if (!chosen.gameObject.activeSelf) chosen.gameObject.SetActive(true);
 
                 try { chosen.sharedMaterials = s.sharedMaterials; } catch { }
                 var rp = new RendererPair
