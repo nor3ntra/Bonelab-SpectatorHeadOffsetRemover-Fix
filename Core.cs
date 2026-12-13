@@ -503,9 +503,7 @@ namespace OffsetRemover
                     src = s,
                     dst = chosen,
                     forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null &&
-                                    s.sharedMaterial.shader.name == "SLZ/Icon Billboard"),
-                    sourceMeshFilter = s.GetComponent<MeshFilter>(),
-                    cloneMeshFilter = chosen.GetComponent<MeshFilter>()
+                                    s.sharedMaterial.shader.name == "SLZ/Icon Billboard")
                 };
                 rendererPairsArr[rendererPairCount++] = rp;
                 matchedClnR.Add(chosen);
