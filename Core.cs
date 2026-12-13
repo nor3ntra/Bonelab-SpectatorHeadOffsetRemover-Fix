@@ -312,6 +312,7 @@ namespace OffsetRemover
             headlessAvatarClone = clone;
             headlessAvatarCloneAnimator = cloneAnim;
             cloneBuiltForAvatarId = manager.avatar.GetInstanceID();
+            cloneLayoutSignature = ComputeAvatarLayoutSignature(manager.avatar.gameObject);
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
@@ -487,6 +488,110 @@ namespace OffsetRemover
             rendererPairsArr = newArr;
         }
 
+        private static void EnsureGameObjectPairCapacity(int needed)
+        {
+            if (gameObjectPairsArr.Length >= needed) return;
+            int newCap = Math.Max(needed, Math.Max(8, gameObjectPairsArr.Length * 2));
+            var newArr = new GameObjectPair[newCap];
+            for (int i = 0; i < gameObjectPairsArr.Length; ++i) newArr[i] = gameObjectPairsArr[i];
+            gameObjectPairsArr = newArr;
+        }
+
+        private static void BuildGameObjectPairs(GameObject srcRoot, GameObject clnRoot)
+        {
+            var srcTransforms = srcRoot.GetComponentsInChildren<Transform>(true);
+            var clnTransforms = clnRoot.GetComponentsInChildren<Transform>(true);
+            var cloneByPath = new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.Ordinal);
+
+            for (int i = 0; i < clnTransforms.Length; ++i)
+            {
+                var t = clnTransforms[i];
+                if (t == null) continue;
+                string path = GetRelativePathFast(t, clnRoot.transform);
+                if (!cloneByPath.ContainsKey(path)) cloneByPath[path] = t;
+            }
+
+            EnsureGameObjectPairCapacity(srcTransforms.Length);
+            gameObjectPairCount = 0;
+            for (int i = 0; i < srcTransforms.Length; ++i)
+            {
+                var sourceTransform = srcTransforms[i];
+                if (sourceTransform == null) continue;
+                string path = GetRelativePathFast(sourceTransform, srcRoot.transform);
+                if (!cloneByPath.TryGetValue(path, out var cloneTransform) || cloneTransform == null) continue;
+
+                gameObjectPairsArr[gameObjectPairCount++] = new GameObjectPair
+                {
+                    src = sourceTransform.gameObject,
+                    dst = cloneTransform.gameObject
+                };
+            }
+        }
+
+        private static string GetRendererPairKey(Renderer renderer, Transform root)
+        {
+            return GetRelativePathFast(renderer.transform, root) + "|" + renderer.GetType().FullName;
+        }
+
+        private static int ComputeAvatarLayoutSignature(GameObject root)
+        {
+            if (root == null) return 0;
+
+            unchecked
+            {
+                int hash = 17;
+                var transforms = root.GetComponentsInChildren<Transform>(true);
+                hash = hash * 31 + transforms.Length;
+                for (int i = 0; i < transforms.Length; ++i)
+                {
+                    var t = transforms[i];
+                    if (t == null) continue;
+                    hash = hash * 31 + t.GetInstanceID();
+                    hash = hash * 31 + (t.parent != null ? t.parent.GetInstanceID() : 0);
+                    hash = hash * 31 + t.GetSiblingIndex();
+                }
+
+                var renderers = root.GetComponentsInChildren<Renderer>(true);
+                hash = hash * 31 + renderers.Length;
+                for (int i = 0; i < renderers.Length; ++i)
+                {
+                    var r = renderers[i];
+                    if (r == null) continue;
+                    hash = hash * 31 + r.GetInstanceID();
+                    string typeName = r.GetType().FullName;
+                    hash = hash * 31 + (typeName != null ? typeName.GetHashCode() : 0);
+
+                    var materials = r.sharedMaterials;
+                    hash = hash * 31 + (materials != null ? materials.Length : 0);
+                    if (materials != null)
+                    {
+                        for (int j = 0; j < materials.Length; ++j)
+                            hash = hash * 31 + (materials[j] != null ? materials[j].GetInstanceID() : 0);
+                    }
+
+                    var skinned = r as SkinnedMeshRenderer;
+                    if (skinned != null)
+                    {
+                        hash = hash * 31 + (skinned.sharedMesh != null ? skinned.sharedMesh.GetInstanceID() : 0);
+                        hash = hash * 31 + (skinned.rootBone != null ? skinned.rootBone.GetInstanceID() : 0);
+                        var bones = skinned.bones;
+                        hash = hash * 31 + (bones != null ? bones.Length : 0);
+                        if (bones != null)
+                        {
+                            for (int j = 0; j < bones.Length; ++j)
+                                hash = hash * 31 + (bones[j] != null ? bones[j].GetInstanceID() : 0);
+                        }
+                    }
+
+                    var meshFilter = r.GetComponent<MeshFilter>();
+                    if (meshFilter != null)
+                        hash = hash * 31 + (meshFilter.sharedMesh != null ? meshFilter.sharedMesh.GetInstanceID() : 0);
+                }
+
+                return hash;
+            }
+        }
+
         private static void ResetCloneState()
         {
             headlessAvatarClone = null;
@@ -496,9 +601,12 @@ namespace OffsetRemover
             hasHeadCorrection = false;
             headLocalRestPosition = Vector3.zero;
             headLocalRestRotation = Quaternion.identity;
-            headSubtreeLocalPositions.Clear();
             bonePairCount = 0;
             rendererPairCount = 0;
+            gameObjectPairCount = 0;
+            cloneBuiltForAvatarId = 0;
+            cloneLayoutSignature = 0;
+            lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
         }
@@ -534,7 +642,7 @@ namespace OffsetRemover
             var cur = t;
             while (cur != null && cur != root && depth < nameStack.Length)
             {
-                nameStack[depth++] = cur.name;
+                nameStack[depth++] = cur.name + "[" + cur.GetSiblingIndex() + "]";
                 cur = cur.parent;
             }
             pathSb.Clear();
