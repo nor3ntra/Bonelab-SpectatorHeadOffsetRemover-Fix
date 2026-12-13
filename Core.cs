@@ -16,7 +16,7 @@ using Avatar = Il2CppSLZ.VRMK.Avatar;
 namespace OffsetRemover
 {
     sealed class BonePair { public Transform src; public Transform dst; public bool isHeadSubtree; public Vector3 headRestLocal; }
-    sealed class RendererPair { public Renderer src; public Renderer dst; public bool forceDisable; public bool isHair; }
+    sealed class RendererPair { public Renderer src; public Renderer dst; public bool forceDisable; public bool isHair; public bool syncTransform; }
 
     public class Core : MelonMod
     {
@@ -243,6 +243,7 @@ namespace OffsetRemover
                     var r = rpArr[i];
                     var s = r.src; var d = r.dst;
                     if (s == null || d == null) continue;
+                    if (r.syncTransform) d.transform.SetPositionAndRotation(s.transform.position, s.transform.rotation);
                     if (r.forceDisable) d.forceRenderingOff = true;
                     else if (r.isHair)
                     {
@@ -571,13 +572,30 @@ namespace OffsetRemover
                     }
                 }
 
+                bool isBoneTransform = false;
+                for (int b = 0; b < clnTransforms.Length; ++b)
+                {
+                    if (clnTransforms[b] == chosen.transform)
+                    {
+                        isBoneTransform = true;
+                        break;
+                    }
+                }
+
+                // The game can hide renderer objects by disabling an ancestor. Detach
+                // non-bone renderer objects so visibility can be controlled independently;
+                // their source world pose is copied by the avatar-head prefix each frame.
+                bool syncTransform = !isBoneTransform && chosen.transform != clnRoot.transform;
+                if (syncTransform) chosen.transform.SetParent(clnRoot.transform, true);
+
                 try { chosen.sharedMaterials = s.sharedMaterials; } catch { }
                 var rp = new RendererPair
                 {
                     src = s,
                     dst = chosen,
                     forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null && s.sharedMaterial.shader.name == "SLZ/Icon Billboard"),
-                    isHair = isHair
+                    isHair = isHair,
+                    syncTransform = syncTransform
                 };
                 rendererPairsArr[rendererPairCount++] = rp;
             }
