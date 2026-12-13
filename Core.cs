@@ -24,7 +24,7 @@ namespace OffsetRemover
         public static Animator headlessAvatarCloneAnimator;
 
         public static bool IsEnabled = true;
-        public static bool ignoreSpectator = true;
+        public static bool ignoreSpectator = false;
 
         private static BonePair[] bonePairsArr = new BonePair[0];
         private static int bonePairCount = 0;
@@ -579,7 +579,6 @@ namespace OffsetRemover
                     hash = hash * 31 + (t.parent != null ? t.parent.GetInstanceID() : 0);
                     hash = hash * 31 + t.GetSiblingIndex();
                     hash = hash * 31 + (t.name != null ? t.name.GetHashCode() : 0);
-                    hash = hash * 31 + (t.gameObject.activeSelf ? 1 : 0);
                 }
 
                 var renderers = root.GetComponentsInChildren<Renderer>(true);
@@ -589,7 +588,6 @@ namespace OffsetRemover
                     var r = renderers[i];
                     if (r == null) continue;
                     hash = hash * 31 + r.GetInstanceID();
-                    hash = hash * 31 + (r.enabled ? 1 : 0);
                     string typeName = r.GetType().FullName;
                     hash = hash * 31 + (typeName != null ? typeName.GetHashCode() : 0);
 
