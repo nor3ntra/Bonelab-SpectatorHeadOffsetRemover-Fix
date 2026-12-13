@@ -20,8 +20,6 @@ namespace OffsetRemover
         public Renderer src;
         public Renderer dst;
         public bool forceDisable;
-        public Mesh blendShapeMeshSnapshot;
-        public float[] blendShapeWeightSnapshots;
     }
     sealed class GameObjectPair { public GameObject src; public GameObject dst; }
 
@@ -45,8 +43,6 @@ namespace OffsetRemover
         private const float LayoutChangeDebounceSeconds = 0.60f;
         private static float lastDynamicStateSyncTime = -999f;
         private const float DynamicStateSyncIntervalSeconds = 0.10f;
-        private static float lastBlendShapeSyncTime = -999f;
-        private const float BlendShapeSyncIntervalSeconds = 0.50f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -253,26 +249,6 @@ namespace OffsetRemover
                     }
                 }
 
-                if (Time.time - lastBlendShapeSyncTime >= BlendShapeSyncIntervalSeconds)
-                {
-                    lastBlendShapeSyncTime = Time.time;
-                    var blendShapePairs = rendererPairsArr;
-                    for (int i = 0; i < rendererPairCount; ++i)
-                    {
-                        var pair = blendShapePairs[i];
-                        if (pair.forceDisable) continue;
-                        try { SyncBlendShapeWeights(pair); }
-                        catch (Exception blendShapeError)
-                        {
-                            if (Time.time - lastErrorLogTime > ErrorLogCooldownSeconds)
-                            {
-                                lastErrorLogTime = Time.time;
-                                MelonLogger.Warning($"[OffsetRemover] Blendshape sync failed: {blendShapeError.Message}");
-                            }
-                        }
-                    }
-                }
-
                 if (hasHeadCorrection && headBoneOnSource == null && headBoneOnClone != null)
                     headBoneOnClone.localRotation = headLocalRestRotation;
             }
@@ -387,11 +363,10 @@ namespace OffsetRemover
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
             lastDynamicStateSyncTime = -999f;
-            lastBlendShapeSyncTime = -999f;
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
-            MelonLogger.Msg($"[OffsetRemover] Clone built -- bonePairs={bonePairCount}, renderers={cloneAvatarRenderers.Count}, headCorrection={(hasHeadCorrection ? "yes" : "no")}");
+            MelonLogger.Msg($"[OffsetRemover] Clone built -- bonePairs={bonePairCount}, renderers={cloneAvatarRenderers.Count}, headCorrection={(hasHeadCorrection ? "yes" : "no")}; blendshape mirroring disabled.");
         }
 
         private static void BuildPairings(Animator srcAnim, Animator clnAnim, GameObject srcRoot, GameObject clnRoot)
@@ -657,43 +632,6 @@ namespace OffsetRemover
         private static string GetRendererPairKey(Renderer renderer, Transform root)
         {
             return GetRelativePathFast(renderer.transform, root) + "|" + renderer.GetType().FullName;
-        }
-
-        private static void SyncBlendShapeWeights(RendererPair pair)
-        {
-            var source = pair.src as SkinnedMeshRenderer;
-            var clone = pair.dst as SkinnedMeshRenderer;
-            if (source == null || clone == null) return;
-
-            var sourceMesh = source.sharedMesh;
-            if (sourceMesh == null || clone.sharedMesh != sourceMesh) return;
-
-            int count = sourceMesh.blendShapeCount;
-            if (count <= 0) return;
-
-            if (pair.blendShapeMeshSnapshot != sourceMesh ||
-                pair.blendShapeWeightSnapshots == null ||
-                pair.blendShapeWeightSnapshots.Length != count)
-            {
-                pair.blendShapeMeshSnapshot = sourceMesh;
-                pair.blendShapeWeightSnapshots = new float[count];
-                for (int i = 0; i < count; ++i)
-                    pair.blendShapeWeightSnapshots[i] = float.NaN;
-            }
-
-            var snapshots = pair.blendShapeWeightSnapshots;
-            for (int i = 0; i < count; ++i)
-            {
-                float weight = source.GetBlendShapeWeight(i);
-                if (float.IsNaN(snapshots[i]) ||
-                    Mathf.Abs(snapshots[i] - weight) > 0.01f)
-                {
-                    float cloneWeight = clone.GetBlendShapeWeight(i);
-                    if (Mathf.Abs(cloneWeight - weight) > 0.01f)
-                        clone.SetBlendShapeWeight(i, weight);
-                    snapshots[i] = weight;
-                }
-            }
         }
 
         private static int ComputeAvatarLayoutSignature(GameObject root)
