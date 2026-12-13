@@ -26,6 +26,8 @@ namespace OffsetRemover
         public Transform cloneRootBoneSnapshot;
         public Mesh sourceMeshSnapshot;
         public Material[] sourceMaterialsSnapshot;
+        public bool blendShapesCopiedForMesh;
+        public bool rootBoneMappingResolved;
         public MeshFilter sourceMeshFilter;
         public MeshFilter cloneMeshFilter;
     }
@@ -49,8 +51,12 @@ namespace OffsetRemover
             new System.Collections.Generic.Dictionary<Transform, Transform>();
         private static int cloneLayoutSignature = 0;
         private static int pendingAvatarLayoutSignature = 0;
+        private static int lastBindingMismatchRebuildSignature = 0;
+        private static bool rendererBindingMismatchDetected = false;
         private static float layoutChangeStableSince = -999f;
         private const float LayoutChangeDebounceSeconds = 0.75f;
+        private static float lastRendererPropertySyncTime = -999f;
+        private const float RendererPropertySyncIntervalSeconds = 0.20f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -171,9 +177,11 @@ namespace OffsetRemover
                 catch { currentSignature = cloneLayoutSignature; }
                 bool cloneExists = headlessAvatarClone != null;
                 bool topologyChanged = cloneExists && cloneBuiltForAvatarId == currentId && cloneLayoutSignature != currentSignature;
+                bool unmappedRendererBones = rendererBindingMismatchDetected &&
+                                             lastBindingMismatchRebuildSignature != currentSignature;
                 bool rebuildForTopology = false;
 
-                if (topologyChanged)
+                if (topologyChanged || unmappedRendererBones)
                 {
                     if (pendingAvatarLayoutSignature != currentSignature)
                     {
@@ -192,7 +200,10 @@ namespace OffsetRemover
                 if (!buildInProgress &&
                     (rebuildForTopology ||
                      (missingOrWrongAvatar && Time.time - lastBuildAttemptTime > RetryCooldownSeconds)))
+                {
+                    if (unmappedRendererBones) lastBindingMismatchRebuildSignature = currentSignature;
                     MelonCoroutines.Start(RebuildClone(mgr));
+                }
             }
         }
 
@@ -236,23 +247,35 @@ namespace OffsetRemover
                     }
                 }
 
-                var rpArr = rendererPairsArr;
-                for (int i = 0; i < rendererPairCount; ++i)
+                if (Time.time - lastRendererPropertySyncTime >= RendererPropertySyncIntervalSeconds)
                 {
-                    var pair = rpArr[i];
-                    var sourceRenderer = pair.src;
-                    var cloneRenderer = pair.dst;
-                    if (sourceRenderer == null || cloneRenderer == null) continue;
-
-                    if (pair.forceDisable)
+                    lastRendererPropertySyncTime = Time.time;
+                    var rpArr = rendererPairsArr;
+                    for (int i = 0; i < rendererPairCount; ++i)
                     {
-                        cloneRenderer.forceRenderingOff = true;
-                        continue;
-                    }
+                        var pair = rpArr[i];
+                        var sourceRenderer = pair.src;
+                        var cloneRenderer = pair.dst;
+                        if (sourceRenderer == null || cloneRenderer == null) continue;
 
-                    cloneRenderer.forceRenderingOff = false;
-                    cloneRenderer.enabled = sourceRenderer.enabled && sourceRenderer.gameObject.activeInHierarchy;
-                    SyncRendererProperties(pair);
+                        if (pair.forceDisable)
+                        {
+                            cloneRenderer.forceRenderingOff = true;
+                            continue;
+                        }
+
+                        cloneRenderer.forceRenderingOff = false;
+                        cloneRenderer.enabled = sourceRenderer.enabled && sourceRenderer.gameObject.activeInHierarchy;
+                        try { SyncRendererProperties(pair); }
+                        catch (Exception rendererError)
+                        {
+                            if (Time.time - lastErrorLogTime > ErrorLogCooldownSeconds)
+                            {
+                                lastErrorLogTime = Time.time;
+                                MelonLogger.Warning($"[OffsetRemover] Renderer sync failed for '{sourceRenderer.name}': {rendererError.Message}");
+                            }
+                        }
+                    }
                 }
 
                 if (hasHeadCorrection && headBoneOnSource == null && headBoneOnClone != null)
@@ -368,6 +391,8 @@ namespace OffsetRemover
             }
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
+            rendererBindingMismatchDetected = false;
+            lastRendererPropertySyncTime = -999f;
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
@@ -598,7 +623,6 @@ namespace OffsetRemover
             var cloneRenderer = pair.dst;
             if (sourceRenderer == null || cloneRenderer == null) return;
 
-            // Clothing selectors may swap materials or meshes on an existing Renderer.
             var sourceMaterials = sourceRenderer.sharedMaterials;
             bool materialsChanged = pair.sourceMaterialsSnapshot == null ||
                                     pair.sourceMaterialsSnapshot.Length != sourceMaterials.Length;
@@ -622,7 +646,7 @@ namespace OffsetRemover
             if (pair.sourceMeshFilter != null && pair.cloneMeshFilter != null)
             {
                 var sourceMesh = pair.sourceMeshFilter.sharedMesh;
-                if (pair.sourceMeshFilter != null && pair.cloneMeshFilter.sharedMesh != sourceMesh)
+                if (pair.cloneMeshFilter.sharedMesh != sourceMesh)
                     pair.cloneMeshFilter.sharedMesh = sourceMesh;
             }
 
@@ -631,28 +655,44 @@ namespace OffsetRemover
             if (sourceSkinned == null || cloneSkinned == null) return;
 
             var currentMesh = sourceSkinned.sharedMesh;
+            bool meshChanged = pair.sourceMeshSnapshot != currentMesh;
             if (cloneSkinned.sharedMesh != currentMesh)
                 cloneSkinned.sharedMesh = currentMesh;
 
-            if (pair.sourceMeshSnapshot != currentMesh)
+            if (meshChanged)
             {
                 pair.sourceMeshSnapshot = currentMesh;
                 pair.sourceBonesSnapshot = null;
                 pair.cloneBonesSnapshot = null;
                 pair.sourceRootBoneSnapshot = null;
                 pair.cloneRootBoneSnapshot = null;
+                pair.rootBoneMappingResolved = false;
+                pair.blendShapesCopiedForMesh = false;
             }
 
             var sourceRootBone = sourceSkinned.rootBone;
-            if (pair.sourceRootBoneSnapshot != sourceRootBone)
+            if (pair.sourceRootBoneSnapshot != sourceRootBone || !pair.rootBoneMappingResolved)
             {
                 pair.sourceRootBoneSnapshot = sourceRootBone;
-                Transform cloneRootBone = null;
-                if (sourceRootBone != null && !sourceToCloneTransforms.TryGetValue(sourceRootBone, out cloneRootBone))
-                    cloneRootBone = sourceRootBone;
-                pair.cloneRootBoneSnapshot = cloneRootBone;
+                if (sourceRootBone == null)
+                {
+                    pair.cloneRootBoneSnapshot = null;
+                    pair.rootBoneMappingResolved = true;
+                }
+                else if (sourceToCloneTransforms.TryGetValue(sourceRootBone, out var mappedRootBone))
+                {
+                    pair.cloneRootBoneSnapshot = mappedRootBone;
+                    pair.rootBoneMappingResolved = true;
+                }
+                else
+                {
+                    // Never attach a clone renderer to the live avatar's skeleton.
+                    pair.rootBoneMappingResolved = false;
+                    rendererBindingMismatchDetected = true;
+                    LogUnmappedRendererBone(sourceRenderer, sourceRootBone);
+                }
             }
-            if (cloneSkinned.rootBone != pair.cloneRootBoneSnapshot)
+            if (pair.rootBoneMappingResolved && cloneSkinned.rootBone != pair.cloneRootBoneSnapshot)
                 cloneSkinned.rootBone = pair.cloneRootBoneSnapshot;
 
             var sourceBones = sourceSkinned.bones;
@@ -683,30 +723,54 @@ namespace OffsetRemover
             if (bonesChanged)
             {
                 var mappedBones = new Transform[sourceBones.Length];
+                bool allBonesMapped = true;
                 for (int i = 0; i < sourceBones.Length; ++i)
                 {
                     var sourceBone = sourceBones[i];
                     if (sourceBone == null) continue;
                     if (!sourceToCloneTransforms.TryGetValue(sourceBone, out mappedBones[i]))
-                        mappedBones[i] = sourceBone;
+                    {
+                        allBonesMapped = false;
+                        rendererBindingMismatchDetected = true;
+                        LogUnmappedRendererBone(sourceRenderer, sourceBone);
+                    }
                 }
-                cloneSkinned.bones = mappedBones;
-                pair.sourceBonesSnapshot = sourceBones;
-                pair.cloneBonesSnapshot = mappedBones;
-            }
 
-            cloneSkinned.localBounds = sourceSkinned.localBounds;
-
-            if (currentMesh != null)
-            {
-                int blendShapeCount = currentMesh.blendShapeCount;
-                for (int i = 0; i < blendShapeCount; ++i)
+                if (allBonesMapped)
                 {
-                    float sourceWeight = sourceSkinned.GetBlendShapeWeight(i);
-                    if (Mathf.Abs(cloneSkinned.GetBlendShapeWeight(i) - sourceWeight) > 0.001f)
-                        cloneSkinned.SetBlendShapeWeight(i, sourceWeight);
+                    cloneSkinned.bones = mappedBones;
+                    pair.sourceBonesSnapshot = sourceBones;
+                    pair.cloneBonesSnapshot = mappedBones;
                 }
             }
+
+            if (cloneSkinned.localBounds != sourceSkinned.localBounds)
+                cloneSkinned.localBounds = sourceSkinned.localBounds;
+
+            // Blendshapes are copied only when the selector swaps the mesh. This avoids
+            // iterating hundreds of blendshapes on every rendered frame.
+            if (meshChanged && currentMesh != null)
+                CopyBlendShapeWeights(sourceSkinned, cloneSkinned, currentMesh);
+        }
+
+        private static void CopyBlendShapeWeights(SkinnedMeshRenderer source, SkinnedMeshRenderer clone, Mesh mesh)
+        {
+            int blendShapeCount = mesh.blendShapeCount;
+            for (int i = 0; i < blendShapeCount; ++i)
+            {
+                float weight = source.GetBlendShapeWeight(i);
+                if (Mathf.Abs(clone.GetBlendShapeWeight(i) - weight) > 0.001f)
+                    clone.SetBlendShapeWeight(i, weight);
+            }
+        }
+
+        private static void LogUnmappedRendererBone(Renderer sourceRenderer, Transform sourceBone)
+        {
+            if (Time.time - lastErrorLogTime <= ErrorLogCooldownSeconds) return;
+            lastErrorLogTime = Time.time;
+            MelonLogger.Warning(
+                $"[OffsetRemover] Skinned renderer '{sourceRenderer.name}' uses bone '{sourceBone.name}' " +
+                "that is not in the cloned avatar hierarchy. The clone will be rebuilt once.");
         }
 
         private static int ComputeAvatarLayoutSignature(GameObject root)
@@ -786,6 +850,8 @@ namespace OffsetRemover
             cloneLayoutSignature = 0;
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
+            rendererBindingMismatchDetected = false;
+            lastRendererPropertySyncTime = -999f;
             lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
