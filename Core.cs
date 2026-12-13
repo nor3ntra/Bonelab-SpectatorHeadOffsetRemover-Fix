@@ -43,6 +43,8 @@ namespace OffsetRemover
         private const float LayoutChangeDebounceSeconds = 0.60f;
         private static float lastDynamicStateSyncTime = -999f;
         private const float DynamicStateSyncIntervalSeconds = 0.35f;
+        private static float lastRendererAssetSyncTime = -999f;
+        private const float RendererAssetSyncIntervalSeconds = 1.0f;
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
@@ -231,6 +233,54 @@ namespace OffsetRemover
                     }
                 }
 
+                // Modular avatars may swap a clothing mesh or material without changing
+                // the hierarchy. Mirror those asset references separately from the
+                // per-frame bone transform work.
+                if (Time.time - lastRendererAssetSyncTime >= RendererAssetSyncIntervalSeconds)
+                {
+                    lastRendererAssetSyncTime = Time.time;
+                    var rpArr = rendererPairsArr;
+                    for (int i = 0; i < rendererPairCount; ++i)
+                    {
+                        var pair = rpArr[i];
+                        var sourceRenderer = pair.src;
+                        var cloneRenderer = pair.dst;
+                        if (sourceRenderer == null || cloneRenderer == null || pair.forceDisable) continue;
+
+                        try
+                        {
+                            var sourceMaterials = sourceRenderer.sharedMaterials;
+                            var cloneMaterials = cloneRenderer.sharedMaterials;
+                            bool materialsDiffer = sourceMaterials.Length != cloneMaterials.Length;
+                            if (!materialsDiffer)
+                            {
+                                for (int m = 0; m < sourceMaterials.Length; ++m)
+                                {
+                                    if (sourceMaterials[m] != cloneMaterials[m])
+                                    {
+                                        materialsDiffer = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (materialsDiffer) cloneRenderer.sharedMaterials = sourceMaterials;
+
+                            var sourceSkinned = sourceRenderer as SkinnedMeshRenderer;
+                            var cloneSkinned = cloneRenderer as SkinnedMeshRenderer;
+                            if (sourceSkinned != null && cloneSkinned != null &&
+                                cloneSkinned.sharedMesh != sourceSkinned.sharedMesh)
+                                cloneSkinned.sharedMesh = sourceSkinned.sharedMesh;
+
+                            var sourceFilter = sourceRenderer.GetComponent<MeshFilter>();
+                            var cloneFilter = cloneRenderer.GetComponent<MeshFilter>();
+                            if (sourceFilter != null && cloneFilter != null &&
+                                cloneFilter.sharedMesh != sourceFilter.sharedMesh)
+                                cloneFilter.sharedMesh = sourceFilter.sharedMesh;
+                        }
+                        catch { }
+                    }
+                }
+
                 var bpArr = bonePairsArr;
                 for (int i = 0; i < bonePairCount; ++i)
                 {
@@ -364,6 +414,7 @@ namespace OffsetRemover
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
             lastDynamicStateSyncTime = -999f;
+            lastRendererAssetSyncTime = -999f;
             buildInProgress = false;
 
             ApplyVisibilityToAllCameras();
@@ -712,6 +763,7 @@ namespace OffsetRemover
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
             lastDynamicStateSyncTime = -999f;
+            lastRendererAssetSyncTime = -999f;
             lastSyncedFrame = -1;
             selfRenderers.Clear();
             cloneAvatarRenderers.Clear();
