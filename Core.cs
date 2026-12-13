@@ -20,6 +20,9 @@ namespace OffsetRemover
         public Renderer src;
         public Renderer dst;
         public bool forceDisable;
+        public Mesh sourceMeshSnapshot;
+        public Transform sourceRootBoneSnapshot;
+        public Transform[] sourceBonesSnapshot;
     }
     sealed class GameObjectPair { public GameObject src; public GameObject dst; }
 
@@ -37,6 +40,9 @@ namespace OffsetRemover
         private static int rendererPairCount = 0;
         private static GameObjectPair[] gameObjectPairsArr = new GameObjectPair[0];
         private static int gameObjectPairCount = 0;
+        private static readonly System.Collections.Generic.Dictionary<string, Transform> cloneTransformPathMap =
+            new System.Collections.Generic.Dictionary<string, Transform>(StringComparer.Ordinal);
+        private static Transform sourceBindingRoot;
         private static int cloneLayoutSignature = 0;
         private static int pendingAvatarLayoutSignature = 0;
         private static float layoutChangeStableSince = -999f;
@@ -233,9 +239,9 @@ namespace OffsetRemover
                     }
                 }
 
-                // Modular avatars may swap a clothing mesh or material without changing
-                // the hierarchy. Mirror those asset references separately from the
-                // per-frame bone transform work.
+                // Modular avatars can replace a clothing renderer's mesh and its
+                // bone array together. Copying only sharedMesh leaves the clone bound to
+                // stale bones; map the source bindings onto the cloned hierarchy atomically.
                 if (Time.time - lastRendererAssetSyncTime >= RendererAssetSyncIntervalSeconds)
                 {
                     lastRendererAssetSyncTime = Time.time;
@@ -267,9 +273,58 @@ namespace OffsetRemover
 
                             var sourceSkinned = sourceRenderer as SkinnedMeshRenderer;
                             var cloneSkinned = cloneRenderer as SkinnedMeshRenderer;
-                            if (sourceSkinned != null && cloneSkinned != null &&
-                                cloneSkinned.sharedMesh != sourceSkinned.sharedMesh)
-                                cloneSkinned.sharedMesh = sourceSkinned.sharedMesh;
+                            if (sourceSkinned != null && cloneSkinned != null)
+                            {
+                                var sourceBones = sourceSkinned.bones;
+                                bool bonesChanged = !SameTransformArray(sourceBones, pair.sourceBonesSnapshot);
+                                bool rootChanged = sourceSkinned.rootBone != pair.sourceRootBoneSnapshot;
+                                bool meshChanged = sourceSkinned.sharedMesh != pair.sourceMeshSnapshot ||
+                                                   cloneSkinned.sharedMesh != sourceSkinned.sharedMesh;
+
+                                if (bonesChanged || rootChanged || meshChanged)
+                                {
+                                    var mappedBones = new Transform[sourceBones != null ? sourceBones.Length : 0];
+                                    bool bindingsMapped = true;
+                                    for (int b = 0; b < mappedBones.Length; ++b)
+                                    {
+                                        var sourceBone = sourceBones[b];
+                                        if (sourceBone == null) continue;
+                                        if (!TryMapSourceTransformToClone(sourceBone, out var cloneBone))
+                                        {
+                                            bindingsMapped = false;
+                                            break;
+                                        }
+                                        mappedBones[b] = cloneBone;
+                                    }
+
+                                    Transform mappedRoot = null;
+                                    if (bindingsMapped && sourceSkinned.rootBone != null &&
+                                        !TryMapSourceTransformToClone(sourceSkinned.rootBone, out mappedRoot))
+                                        bindingsMapped = false;
+
+                                    // Never point the display clone back at the live avatar's
+                                    // skeleton. If any transform cannot be mapped, retain its
+                                    // previous valid bindings and retry on the next interval.
+                                    if (bindingsMapped)
+                                    {
+                                        if (meshChanged) cloneSkinned.sharedMesh = sourceSkinned.sharedMesh;
+                                        cloneSkinned.bones = mappedBones;
+                                        cloneSkinned.rootBone = mappedRoot;
+
+                                        for (int b = 0; b < mappedBones.Length; ++b)
+                                        {
+                                            if (sourceBones[b] != null && mappedBones[b] != null)
+                                                EnsureBonePair(sourceBones[b], mappedBones[b]);
+                                        }
+                                        if (sourceSkinned.rootBone != null && mappedRoot != null)
+                                            EnsureBonePair(sourceSkinned.rootBone, mappedRoot);
+
+                                        pair.sourceMeshSnapshot = sourceSkinned.sharedMesh;
+                                        pair.sourceRootBoneSnapshot = sourceSkinned.rootBone;
+                                        pair.sourceBonesSnapshot = sourceBones;
+                                    }
+                                }
+                            }
 
                             var sourceFilter = sourceRenderer.GetComponent<MeshFilter>();
                             var cloneFilter = cloneRenderer.GetComponent<MeshFilter>();
@@ -439,6 +494,17 @@ namespace OffsetRemover
                 string p = GetRelativePathFast(t, srcRoot.transform);
                 if (!srcPathMap.ContainsKey(p)) srcPathMap[p] = t;
             }
+            cloneTransformPathMap.Clear();
+            sourceBindingRoot = srcRoot.transform;
+            var allCloneTransforms = clnRoot.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < allCloneTransforms.Length; ++i)
+            {
+                var t = allCloneTransforms[i];
+                if (t == null) continue;
+                string p = GetRelativePathFast(t, clnRoot.transform);
+                if (!cloneTransformPathMap.ContainsKey(p)) cloneTransformPathMap[p] = t;
+            }
+
             for (int i = 0; i < clnTransforms.Length; ++i)
             {
                 var t = clnTransforms[i];
@@ -532,9 +598,50 @@ namespace OffsetRemover
                     forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null &&
                                     s.sharedMaterial.shader.name == "SLZ/Icon Billboard")
                 };
+                var initialSkinned = s as SkinnedMeshRenderer;
+                if (initialSkinned != null)
+                {
+                    rp.sourceMeshSnapshot = initialSkinned.sharedMesh;
+                    rp.sourceRootBoneSnapshot = initialSkinned.rootBone;
+                    rp.sourceBonesSnapshot = initialSkinned.bones;
+                }
                 rendererPairsArr[rendererPairCount++] = rp;
                 matchedClnR.Add(chosen);
             }
+        }
+
+        private static bool SameTransformArray(Transform[] a, Transform[] b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; ++i)
+                if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        private static bool TryMapSourceTransformToClone(Transform source, out Transform clone)
+        {
+            clone = null;
+            if (source == null || sourceBindingRoot == null) return false;
+            string path = GetRelativePathFast(source, sourceBindingRoot);
+            return cloneTransformPathMap.TryGetValue(path, out clone) && clone != null;
+        }
+
+        private static void EnsureBonePair(Transform source, Transform clone)
+        {
+            if (source == null || clone == null) return;
+            for (int i = 0; i < bonePairCount; ++i)
+                if (bonePairsArr[i] != null && bonePairsArr[i].src == source) return;
+
+            EnsureBonePairCapacity(bonePairCount + 1);
+            bool inHeadSubtree = IsInHeadSubtreeCached(clone);
+            bonePairsArr[bonePairCount++] = new BonePair
+            {
+                src = source,
+                dst = clone,
+                isHeadSubtree = inHeadSubtree,
+                headRestLocal = inHeadSubtree ? clone.localPosition : Vector3.zero
+            };
         }
 
         private static readonly System.Collections.Generic.HashSet<Transform> boneCollectScratch = new System.Collections.Generic.HashSet<Transform>();
@@ -758,6 +865,8 @@ namespace OffsetRemover
             bonePairCount = 0;
             rendererPairCount = 0;
             gameObjectPairCount = 0;
+            cloneTransformPathMap.Clear();
+            sourceBindingRoot = null;
             cloneBuiltForAvatarId = 0;
             cloneLayoutSignature = 0;
             pendingAvatarLayoutSignature = 0;
