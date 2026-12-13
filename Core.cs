@@ -334,7 +334,12 @@ namespace OffsetRemover
             headlessAvatarClone = clone;
             headlessAvatarCloneAnimator = cloneAnim;
             cloneBuiltForAvatarId = manager.avatar.GetInstanceID();
-            cloneLayoutSignature = ComputeAvatarLayoutSignature(manager.avatar.gameObject);
+            try { cloneLayoutSignature = ComputeAvatarLayoutSignature(manager.avatar.gameObject); }
+            catch (Exception e)
+            {
+                cloneLayoutSignature = 0;
+                MelonLogger.Warning($"[OffsetRemover] Could not fingerprint avatar layout: {e.Message}");
+            }
             pendingAvatarLayoutSignature = 0;
             layoutChangeStableSince = -999f;
             buildInProgress = false;
