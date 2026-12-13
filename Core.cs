@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using BoneLib;
 using BoneLib.BoneMenu;
+using HarmonyLib;
 using Il2CppSLZ.Marrow;
 using Avatar = Il2CppSLZ.VRMK.Avatar;
 
@@ -15,7 +16,7 @@ using Avatar = Il2CppSLZ.VRMK.Avatar;
 namespace OffsetRemover
 {
     sealed class BonePair { public Transform src; public Transform dst; public bool isHeadSubtree; public Vector3 headRestLocal; }
-    sealed class RendererPair { public Renderer src; public Renderer dst; public bool forceDisable; }
+    sealed class RendererPair { public Renderer src; public Renderer dst; public bool forceDisable; public bool isHair; }
 
     public class Core : MelonMod
     {
@@ -61,6 +62,9 @@ namespace OffsetRemover
         // Hierarchy scans are deliberately throttled: no per-frame GetComponentsInChildren calls.
         private const float AvatarStructureCheckInterval = 1f;
         private static float lastAvatarStructureCheckTime = -999f;
+        private const float RendererAppearanceSyncInterval = 0.5f;
+        private static float lastRendererAppearanceSyncTime = -999f;
+        private static Harmony harmony;
         private const float MinAcceptableRendererFraction = 0.5f;
 
         private static float lastErrorLogTime = -999f;
@@ -72,6 +76,8 @@ namespace OffsetRemover
         public override void OnInitializeMelon()
         {
             MelonLogger.Msg("[OffsetRemover] Community Patch loaded.");
+            harmony = new Harmony("nor3ntra.SpectatorHeadOffsetRemover");
+            harmony.PatchAll(typeof(Core).Assembly);
             RenderPipelineManager.beginCameraRendering += (Action<ScriptableRenderContext, Camera>)OnBeginCameraRendering;
             Hooking.OnSwitchAvatarPostfix += avatar =>
             {
@@ -124,7 +130,6 @@ namespace OffsetRemover
             try
             {
                 var kind = ClassifyCamera(cam);
-                if (kind != CameraKind.Headset) SyncCloneIfNeeded();
                 CheckRenderLoop(kind);
             }
             catch (Exception e)
@@ -180,6 +185,31 @@ namespace OffsetRemover
 
         private static int lastSyncedFrame = -1;
 
+        [HarmonyPatch(typeof(PlayerAvatarArt), "UpdateAvatarHead")]
+        private static class PlayerAvatarArtUpdatePatch
+        {
+            private static void Prefix(PlayerAvatarArt __instance)
+            {
+                if (!IsEnabled || __instance == null || headlessAvatarCloneAnimator == null || buildInProgress) return;
+                try
+                {
+                    var rig = (Rig)__instance._openCtrlRig;
+                    var manager = rig != null ? rig.manager : null;
+                    var localManager = Player.RigManager;
+                    if (manager == null || localManager == null || manager.GetInstanceID() != localManager.GetInstanceID()) return;
+                    SyncCloneIfNeeded();
+                }
+                catch (Exception e)
+                {
+                    if (Time.time - lastErrorLogTime > ErrorLogCooldownSeconds)
+                    {
+                        lastErrorLogTime = Time.time;
+                        MelonLogger.Warning($"[OffsetRemover] Pre-head clone sync failed: {e.Message}");
+                    }
+                }
+            }
+        }
+
         private static void SyncCloneIfNeeded()
         {
             if (headlessAvatarCloneAnimator == null) return;
@@ -214,7 +244,19 @@ namespace OffsetRemover
                     var s = r.src; var d = r.dst;
                     if (s == null || d == null) continue;
                     if (r.forceDisable) d.forceRenderingOff = true;
+                    else if (r.isHair)
+                    {
+                        if (!d.gameObject.activeSelf) d.gameObject.SetActive(true);
+                        d.forceRenderingOff = false;
+                        d.enabled = true;
+                    }
                     else { d.forceRenderingOff = false; d.enabled = s.enabled && s.gameObject.activeInHierarchy; }
+                }
+
+                if (Time.time - lastRendererAppearanceSyncTime >= RendererAppearanceSyncInterval)
+                {
+                    lastRendererAppearanceSyncTime = Time.time;
+                    SyncRendererAppearance();
                 }
 
                 if (hasHeadCorrection && headBoneOnSource == null && headBoneOnClone != null)
@@ -229,6 +271,38 @@ namespace OffsetRemover
                 }
                 if (headlessAvatarClone != null) UnityEngine.Object.DestroyImmediate(headlessAvatarClone);
                 ResetCloneState();
+            }
+        }
+
+        private static void SyncRendererAppearance()
+        {
+            var pairs = rendererPairsArr;
+            for (int i = 0; i < rendererPairCount; ++i)
+            {
+                var pair = pairs[i];
+                var src = pair.src;
+                var dst = pair.dst;
+                if (src == null || dst == null) continue;
+                try
+                {
+                    dst.sharedMaterials = src.sharedMaterials;
+
+                    var srcSkinned = src.TryCast<SkinnedMeshRenderer>();
+                    var dstSkinned = dst.TryCast<SkinnedMeshRenderer>();
+                    if (srcSkinned != null && dstSkinned != null)
+                    {
+                        if (dstSkinned.sharedMesh != srcSkinned.sharedMesh)
+                            dstSkinned.sharedMesh = srcSkinned.sharedMesh;
+                    }
+                    else
+                    {
+                        var srcFilter = src.GetComponent<MeshFilter>();
+                        var dstFilter = dst.GetComponent<MeshFilter>();
+                        if (srcFilter != null && dstFilter != null && dstFilter.sharedMesh != srcFilter.sharedMesh)
+                            dstFilter.sharedMesh = srcFilter.sharedMesh;
+                    }
+                }
+                catch { }
             }
         }
 
@@ -262,24 +336,48 @@ namespace OffsetRemover
             }
 
             selfRenderers.Clear();
-            var srcR = manager.avatar.gameObject.GetComponentsInChildren<Renderer>(true);
-            for (int i = 0; i < srcR.Length; ++i) selfRenderers.Add(srcR[i]);
-
             GameObject clone = null;
+            Renderer[] srcR = null;
             bool ok = true; string failReason = null;
+            PlayerAvatarArt sourceAvatarArt = null;
+            bool hairTemporarilyEnabled = false;
 
             try
             {
+                sourceAvatarArt = manager.avatar.gameObject.GetComponentInChildren<PlayerAvatarArt>(true);
+                if (sourceAvatarArt != null)
+                {
+                    sourceAvatarArt.EnableHair();
+                    hairTemporarilyEnabled = true;
+                }
+
+                // Capture the complete renderer list while BONELAB's normally-hidden hair is enabled.
+                srcR = manager.avatar.gameObject.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < srcR.Length; ++i) selfRenderers.Add(srcR[i]);
+
                 var disabledContainer = new GameObject("DISABLED CONTAINER");
                 disabledContainer.SetActive(false);
                 clone = UnityEngine.Object.Instantiate(manager.avatar.gameObject, disabledContainer.transform);
-                CleanClone(clone);
                 clone.transform.parent = null;
                 UnityEngine.Object.Destroy(disabledContainer);
             }
             catch (Exception e)
             {
-                ok = false; failReason = "instantiate/clean: " + e.Message;
+                ok = false; failReason = "instantiate/capture: " + e.Message;
+            }
+            finally
+            {
+                // Keep the player's own first-person hair behaviour unchanged.
+                if (hairTemporarilyEnabled && sourceAvatarArt != null)
+                {
+                    try { sourceAvatarArt.DisableHair(); } catch { }
+                }
+            }
+
+            if (ok && clone != null)
+            {
+                try { CleanClone(clone); }
+                catch (Exception e) { ok = false; failReason = "clean: " + e.Message; }
             }
 
             if (!ok)
@@ -297,6 +395,23 @@ namespace OffsetRemover
             int sourceRendererCount = srcR.Length;
             var cloneAvatar = clone.GetComponentInChildren<Avatar>();
             Animator cloneAnim = cloneAvatar != null ? cloneAvatar.animator : null;
+            if (cloneAvatar != null)
+            {
+                try
+                {
+                    var hairMeshes = cloneAvatar.hairMeshes;
+                    for (int i = 0; i < hairMeshes.Length; ++i)
+                    {
+                        var hair = hairMeshes[i];
+                        if (hair == null) continue;
+                        hair.gameObject.SetActive(true);
+                        hair.enabled = true;
+                        hair.forceRenderingOff = false;
+                        hair.shadowCastingMode = ShadowCastingMode.On;
+                    }
+                }
+                catch (Exception e) { MelonLogger.Warning($"[OffsetRemover] Could not enable cloned hair: {e.Message}"); }
+            }
 
             try
             {
@@ -429,26 +544,41 @@ namespace OffsetRemover
 
             var srcRenders = srcRoot.GetComponentsInChildren<Renderer>(true);
             var clnRenders = clnRoot.GetComponentsInChildren<Renderer>(true);
-            // Match by full hierarchy path rather than renderer name. Avatar clothing often
-            // contains repeated names (for example multiple "Body" renderers).
-            var clnByPath = new System.Collections.Generic.Dictionary<string, Renderer>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < clnRenders.Length; ++i)
-            {
-                var r = clnRenders[i];
-                if (r == null) continue;
-                string path = GetRelativePathFast(r.transform, clnRoot.transform);
-                if (!clnByPath.ContainsKey(path)) clnByPath[path] = r;
-            }
+            var sourceAvatar = srcRoot.GetComponentInChildren<Avatar>(true);
+            var hairMeshes = sourceAvatar != null ? sourceAvatar.hairMeshes : null;
+            int rendererCount = Math.Min(srcRenders.Length, clnRenders.Length);
+            if (srcRenders.Length != clnRenders.Length)
+                MelonLogger.Warning($"[OffsetRemover] Source/clone renderer counts differ ({srcRenders.Length}/{clnRenders.Length}); pairing the shared range by hierarchy order.");
 
-            for (int i = 0; i < srcRenders.Length; ++i)
+            // Instantiate preserves component traversal order. Pairing by index also handles
+            // duplicate object names and multiple renderers below identically named branches.
+            for (int i = 0; i < rendererCount; ++i)
             {
                 var s = srcRenders[i];
-                if (s == null) continue;
-                string path = GetRelativePathFast(s.transform, srcRoot.transform);
-                if (!clnByPath.TryGetValue(path, out var chosen) || chosen == null) continue;
+                var chosen = clnRenders[i];
+                if (s == null || chosen == null) continue;
+
+                bool isHair = false;
+                if (hairMeshes != null)
+                {
+                    for (int h = 0; h < hairMeshes.Length; ++h)
+                    {
+                        if (hairMeshes[h] != null && hairMeshes[h] == s)
+                        {
+                            isHair = true;
+                            break;
+                        }
+                    }
+                }
 
                 try { chosen.sharedMaterials = s.sharedMaterials; } catch { }
-                var rp = new RendererPair { src = s, dst = chosen, forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null && s.sharedMaterial.shader.name == "SLZ/Icon Billboard") };
+                var rp = new RendererPair
+                {
+                    src = s,
+                    dst = chosen,
+                    forceDisable = (s.sharedMaterial != null && s.sharedMaterial.shader != null && s.sharedMaterial.shader.name == "SLZ/Icon Billboard"),
+                    isHair = isHair
+                };
                 rendererPairsArr[rendererPairCount++] = rp;
             }
         }
@@ -529,6 +659,8 @@ namespace OffsetRemover
             headLocalRestPosition = Vector3.zero;
             headLocalRestRotation = Quaternion.identity;
             headSubtreeLocalPositions.Clear();
+            lastSyncedFrame = -1;
+            lastRendererAppearanceSyncTime = -999f;
             bonePairCount = 0;
             rendererPairCount = 0;
             selfRenderers.Clear();
