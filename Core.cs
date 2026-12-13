@@ -24,7 +24,7 @@ namespace OffsetRemover
         public static Animator headlessAvatarCloneAnimator;
 
         public static bool IsEnabled = true;
-        public static bool ignoreSpectator = false;
+        public static bool ignoreSpectator = true;
 
         private static BonePair[] bonePairsArr = new BonePair[0];
         private static int bonePairCount = 0;
