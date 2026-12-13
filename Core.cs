@@ -511,7 +511,7 @@ namespace OffsetRemover
                 if (clnPathMap.TryGetValue(kv.Key, out var clnT))
                 {
                     var bp = new BonePair { src = kv.Value, dst = clnT, isHeadSubtree = IsInHeadSubtreeCached(clnT) };
-                    if (bp.isHeadSubtree && headSubtreeLocalPositions.TryGetValue(clnT.name, out var restLocal)) bp.headRestLocal = restLocal;
+                    if (bp.isHeadSubtree) bp.headRestLocal = clnT.localPosition;
                     bonePairsArr[bonePairCount++] = bp;
                     matchedCloneTransforms.Add(clnT);
                 }
@@ -536,7 +536,7 @@ namespace OffsetRemover
                     if (chosen == null) continue;
 
                     var bp = new BonePair { src = s, dst = chosen, isHeadSubtree = IsInHeadSubtreeCached(chosen) };
-                    if (bp.isHeadSubtree && headSubtreeLocalPositions.TryGetValue(chosen.name, out var restLocal)) bp.headRestLocal = restLocal;
+                    if (bp.isHeadSubtree) bp.headRestLocal = chosen.localPosition;
                     bonePairsArr[bonePairCount++] = bp;
                     matchedCloneTransforms.Add(chosen);
                 }
@@ -698,7 +698,7 @@ namespace OffsetRemover
             var cur = t;
             while (cur != null && cur != root && depth < nameStack.Length)
             {
-                nameStack[depth++] = cur.name;
+                nameStack[depth++] = cur.name + "[" + cur.GetSiblingIndex() + "]";
                 cur = cur.parent;
             }
             pathSb.Clear();
