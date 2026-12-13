@@ -39,6 +39,7 @@ namespace OffsetRemover
 
         private enum CameraKind { Headset, Spectator, Other }
         private static readonly System.Collections.Generic.Dictionary<int, CameraKind> cameraKindCache = new System.Collections.Generic.Dictionary<int, CameraKind>();
+        private static readonly System.Collections.Generic.Dictionary<int, string> cameraRenderStateCache = new System.Collections.Generic.Dictionary<int, string>();
 
         private static CameraKind ClassifyCamera(Camera cam)
         {
@@ -48,6 +49,7 @@ namespace OffsetRemover
             else if (cam.name == "Spectator Camera") kind = CameraKind.Spectator;
             else kind = CameraKind.Other;
             cameraKindCache[id] = kind;
+            MelonLogger.Msg($"[OffsetRemover] Camera detected: name='{cam.name}', kind={kind}.");
             return kind;
         }
 
@@ -696,6 +698,15 @@ namespace OffsetRemover
             else showSelf = false;
 
             bool cloneReady = headlessAvatarClone != null && cloneAvatarRenderers.Count > 0;
+            bool runtimeReady = Player.HandsExist && Player.Avatar;
+            string renderState = $"{kind}|sourceVisible={showSelf}|cloneReady={cloneReady}|playerReady={runtimeReady}";
+            int cameraId = (int)kind;
+            // Report only when the selected render path changes, to keep logs readable.
+            if (!cameraRenderStateCache.TryGetValue(cameraId, out var previousState) || previousState != renderState)
+            {
+                cameraRenderStateCache[cameraId] = renderState;
+                MelonLogger.Msg($"[OffsetRemover] Render selection: {renderState}");
+            }
 
             if (showSelf || !cloneReady)
             {
